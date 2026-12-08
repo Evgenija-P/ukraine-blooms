@@ -62,6 +62,7 @@ export function toPlantCard({ count, taxon }: ApiSpeciesCount): PlantCardData {
 export async function fetchSpeciesCounts(
   page: number,
   signal?: AbortSignal,
+  query?: string,
 ): Promise<SpeciesCountsPage> {
   const params = new URLSearchParams({
     place_id: String(PLACE_ID),
@@ -70,6 +71,10 @@ export async function fetchSpeciesCounts(
     per_page: String(PAGE_SIZE),
     page: String(page),
   });
+  if (query) {
+    params.set("q", query);
+    params.set("search_on", "names");
+  }
   const res = await fetch(`${API_BASE}/observations/species_counts?${params}`, {
     signal,
   });
