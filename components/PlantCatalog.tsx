@@ -7,6 +7,7 @@ import {
   type PlantCardData,
 } from "@/lib/inaturalist";
 import PlantCard from "./PlantCard";
+import PlantModal from "./PlantModal";
 
 type LoadState = "loading" | "error" | "ready";
 type MoreState = "idle" | "loading" | "error";
@@ -34,6 +35,7 @@ export default function PlantCatalog() {
   const [attempt, setAttempt] = useState(0);
   const [input, setInput] = useState("");
   const [applied, setApplied] = useState("");
+  const [selected, setSelected] = useState<PlantCardData | null>(null);
   const moreController = useRef<AbortController | null>(null);
   const loadingMore = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -210,7 +212,7 @@ export default function PlantCatalog() {
         <ul className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {plants.map((plant, index) => (
             <li key={plant.id} className="flex">
-              <PlantCard plant={plant} eager={index < 4} />
+              <PlantCard plant={plant} eager={index < 4} onSelect={setSelected} />
             </li>
           ))}
         </ul>
@@ -245,6 +247,13 @@ export default function PlantCatalog() {
     <>
       {searchForm}
       {content}
+      {selected && (
+        <PlantModal
+          key={selected.id}
+          plant={selected}
+          onClose={() => setSelected(null)}
+        />
+      )}
     </>
   );
 }

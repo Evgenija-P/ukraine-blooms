@@ -90,3 +90,168 @@ export async function fetchSpeciesCounts(
     plants: data.results.map(toPlantCard),
   };
 }
+
+// ---- Plant details (modal) ----
+
+type ApiTaxonPhoto = {
+  photo?: {
+    medium_url?: string;
+    large_url?: string;
+    attribution?: string;
+  } | null;
+};
+
+type ApiTaxonDetails = {
+  taxon_photos?: ApiTaxonPhoto[];
+  wikipedia_summary?: string | null;
+  wikipedia_url?: string | null;
+};
+
+export type PlantPhoto = { url: string; attribution: string | null };
+
+export type PlantDetails = {
+  photos: PlantPhoto[];
+  description: string | null;
+  sourceUrl: string | null;
+};
+
+const MAX_PHOTOS = 20;
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  ndash: "–",
+  mdash: "—",
+  laquo: "«",
+  raquo: "»",
+  hellip: "…",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”",
+  deg: "°",
+  times: "×",
+  middot: "·",
+  copy: "©",
+};
+
+function decodeEntity(match: string, body: string): string {
+  if (body[0] === "#") {
+    const hex = body[1] === "x" || body[1] === "X";
+    const code = parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
+    const valid =
+      Number.isInteger(code) &&
+      code > 0 &&
+      code <= 0x10ffff &&
+      !(code >= 0xd800 && code <= 0xdfff);
+    return valid ? String.fromCodePoint(code) : match;
+  }
+  return NAMED_ENTITIES[body.toLowerCase()] ?? match;
+}
+
+/** Turns the API's HTML snippet into plain text. Returns null when nothing is left. */
+export function htmlToText(html: string | null | undefined): string | null {
+  if (!html) return null;
+  const text = html
+    // Block-level tags separate text; inline tags (<b>, <i>) just disappear.
+    .replace(/<\/?(?:p|br|li|ul|ol|div|h[1-6]|tr|blockquote)\b[^>]*>/gi, " ")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, decodeEntity)
+    .replace(/\s+/g, " ")
+    .trim();
+  return text || null;
+}
+
+function safeWikipediaUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" &&
+      parsed.hostname.endsWith(".wikipedia.org")
+      ? url
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function toPlantDetails(taxon: ApiTaxonDetails): PlantDetails {
+  const photos: PlantPhoto[] = [];
+  const seen = new Set<string>();
+  for (const item of taxon.taxon_photos ?? []) {
+    const url =
+      safePhotoUrl(item.photo?.large_url) ??
+      safePhotoUrl(item.photo?.medium_url);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    photos.push({ url, attribution: item.photo?.attribution ?? null });
+    if (photos.length >= MAX_PHOTOS) break;
+  }
+  const description = htmlToText(taxon.wikipedia_summary);
+  return {
+    photos,
+    description,
+    sourceUrl: description ? safeWikipediaUrl(taxon.wikipedia_url) : null,
+  };
+}
+
+const REQUEST_TIMEOUT_MS = 10_000;
+
+const detailsCache = new Map<number, PlantDetails>();
+const inflight = new Map<number, Promise<PlantDetails>>();
+
+export function getCachedPlantDetails(id: number): PlantDetails | undefined {
+  return detailsCache.get(id);
+}
+
+async function loadPlantDetails(id: number): Promise<PlantDetails> {
+  // Own controller: a caller leaving must not cancel the request for others.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${API_BASE}/taxa/${id}?locale=uk`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`iNaturalist API responded with ${res.status}`);
+    }
+    const data = (await res.json()) as { results?: ApiTaxonDetails[] };
+    const taxon = Array.isArray(data.results) ? data.results[0] : undefined;
+    if (!taxon || typeof taxon !== "object") {
+      throw new Error("Unexpected iNaturalist API response shape");
+    }
+    const details = toPlantDetails(taxon);
+    detailsCache.set(id, details);
+    return details;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function fetchPlantDetails(
+  id: number,
+  signal?: AbortSignal,
+): Promise<PlantDetails> {
+  const cached = detailsCache.get(id);
+  if (cached) return Promise.resolve(cached);
+  let request = inflight.get(id);
+  if (!request) {
+    request = loadPlantDetails(id).finally(() => inflight.delete(id));
+    inflight.set(id, request);
+  }
+  if (!signal) return request;
+  const shared = request;
+  // The caller can stop waiting; the shared request keeps going for others.
+  return new Promise<PlantDetails>((resolve, reject) => {
+    const abort = () => reject(new DOMException("Aborted", "AbortError"));
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    shared.then(resolve, reject).finally(() =>
+      signal.removeEventListener("abort", abort),
+    );
+  });
+}
